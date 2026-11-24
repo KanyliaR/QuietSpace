@@ -192,6 +192,31 @@ class TestHardwareSensorNode(unittest.TestCase):
         self.assertGreater(self.node.backoff_delay, 1.0)
 
 
+class TestHardwareSimulatorOrchestrator(unittest.TestCase):
+    """Tests multi-room orchestrator, mixed fault allocation, and per-room scenarios."""
+
+    def test_mixed_faults_scenario_allocation(self):
+        sim = HardwareSimulator(
+            room_ids=[1, 2, 3],
+            scenario="mixed_faults",
+            transmit=False,
+            verbose=False,
+        )
+        self.assertEqual(sim.nodes[1].scenario, "fault_zero_db")
+        self.assertEqual(sim.nodes[2].scenario, "fault_disconnect")
+        self.assertEqual(sim.nodes[3].scenario, "fault_zero_db")
+
+    def test_comma_separated_scenarios(self):
+        sim = HardwareSimulator(
+            room_ids=[101, 102],
+            scenario="fault_zero_db,loud",
+            transmit=False,
+            verbose=False,
+        )
+        self.assertEqual(sim.nodes[101].scenario, "fault_zero_db")
+        self.assertEqual(sim.nodes[102].scenario, "loud")
+
+
 class TestEdgeSensorClient(unittest.TestCase):
     """Tests sound.py client behavior, fault streak counting, and Bearer auth."""
 

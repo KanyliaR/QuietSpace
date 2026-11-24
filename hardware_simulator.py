@@ -362,6 +362,7 @@ class HardwareSimulator:
         self.running = False
         self.device_key = device_key or os.environ.get("QUIETSPACE_DEVICE_KEY", "")
         key_list = [k.strip() for k in (device_key or "").split(",") if k.strip()]
+        scenario_list = [s.strip() for s in (scenario or "dynamic").split(",") if s.strip()]
 
         self.nodes: Dict[int, HardwareSensorNode] = {}
         for idx, rid in enumerate(room_ids):
@@ -374,10 +375,17 @@ class HardwareSimulator:
             if not node_key and (rid == 1 or len(room_ids) == 1):
                 node_key = self.device_key
 
+            if scenario in ("mixed_faults", "faults"):
+                node_scenario = "fault_zero_db" if idx % 2 == 0 else "fault_disconnect"
+            elif len(scenario_list) > 1:
+                node_scenario = scenario_list[idx % len(scenario_list)]
+            else:
+                node_scenario = scenario_list[0] if scenario_list else "dynamic"
+
             self.nodes[rid] = HardwareSensorNode(
                 room_id=rid,
                 server_url=server_url,
-                scenario=scenario,
+                scenario=node_scenario,
                 use_envelope_filter=use_envelope_filter,
                 device_key=node_key or "",
             )
@@ -390,7 +398,7 @@ class HardwareSimulator:
         start_time = time.time()
 
         if self.verbose:
-            rooms_str = ", ".join(f"Room {r}" for r in self.nodes.keys())
+            rooms_str = ", ".join(f"Room {r} [{self.nodes[r].scenario}]" for r in self.nodes.keys())
             print("=" * 60)
             print(" QuietSpace Hardware Sensor Simulator")
             print("=" * 60)
@@ -495,8 +503,7 @@ def parse_args():
         "--scenario",
         type=str,
         default="dynamic",
-        choices=NoiseScenario.SCENARIOS,
-        help="Acoustic scenario (quiet, murmur, loud, transient, escalation, fault_zero_db, fault_disconnect, dynamic). Default: dynamic",
+        help="Acoustic scenario (quiet, murmur, loud, transient, escalation, fault_zero_db, fault_disconnect, dynamic, mixed_faults, or comma-separated per room). Default: dynamic",
     )
     parser.add_argument(
         "--interval",
@@ -546,6 +553,16 @@ def main():
     except ValueError:
         print(f"Error: Invalid room ID list '{args.rooms}'. Must be comma-separated integers.", file=sys.stderr)
         sys.exit(1)
+
+    valid_scenarios = set(NoiseScenario.SCENARIOS) | {"mixed_faults", "faults"}
+    scenarios_to_check = [s.strip() for s in args.scenario.split(",") if s.strip()]
+    for s in scenarios_to_check:
+        if s not in valid_scenarios:
+            print(
+                f"Error: Unknown scenario '{s}'. Choose from {sorted(list(valid_scenarios))}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     sim = HardwareSimulator(
         room_ids=room_ids,
