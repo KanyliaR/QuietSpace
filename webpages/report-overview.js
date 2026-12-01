@@ -50,29 +50,29 @@
       target.scrollIntoView({behavior:'smooth',block:'center'});
       target.classList.add('qs-report-highlight'); setTimeout(()=>target.classList.remove('qs-report-highlight'),4000);
     }
-    function notify(event, allowSound) {
+    function notify(events, allowSound) {
       const preferences = window.quietspacePreferences;
-      if (allowSound && event.kind==='student' && preferences.student_sound && preferences.sound_enabled && performance.now()-lastStudentSound>4000) {
+      if (allowSound && preferences.student_sound && preferences.sound_enabled && performance.now()-lastStudentSound>4000) {
         lastStudentSound=performance.now(); window.quietspaceBeep({student:true});
       }
-      if (!preferences.toast_enabled || !preferences[event.kind==='quietscore'?'quietscore_visual':'student_visual']) return;
+      if (!preferences.toast_enabled) return;
+      const visible = events.filter(event => preferences[event.kind==='quietscore'?'quietscore_visual':'student_visual']);
+      const event = visible.at(-1);
+      if (!event) return;
       let stack = document.getElementById('qsReportNotifications');
       if (!stack) { stack=document.createElement('div'); stack.id='qsReportNotifications'; stack.className='qs-report-notifications'; stack.setAttribute('aria-live','polite'); document.body.append(stack); }
       const toast=document.createElement('div'); toast.className='qs-report-notice';
       const open=document.createElement('button'); open.type='button'; open.className='qs-report-notice-open';
-      open.textContent=`New ${names[event.kind]} · ${event.room_name}`;
+      open.textContent=visible.length===1 ? `New ${names[event.kind]} · ${event.room_name}` : `${visible.length} new reports · View latest`;
       open.onclick=()=>{toast.remove();locate(event.kind,event.report_id).catch(console.error);};
       const close=document.createElement('button');close.type='button';close.textContent='×';close.setAttribute('aria-label','Dismiss notification');close.onclick=()=>toast.remove();
-      toast.append(open,close); stack.append(toast);
-      // A bounded stack prevents bursts from covering the dashboard.
-      while(stack.children.length>4) stack.firstElementChild.remove();
+      toast.append(open,close); stack.replaceChildren(toast);
       setTimeout(()=>toast.remove(),10000);
     }
     async function sync() {
       const result=await api('/api/report-notifications/claim',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
       badges(result);
-      let allowSound=result.student_sound;
-      for (const event of result.events) { notify(event,allowSound); if(event.kind==='student') allowSound=false; }
+      notify(result.events,result.student_sound);
       if (result.events.length && tabs.length) {
         if(result.events.some(e=>e.kind==='student')) await window.loadReports?.();
         if(result.events.some(e=>e.kind==='quietscore')) await window.loadIncidents?.();

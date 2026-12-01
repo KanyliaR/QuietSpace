@@ -90,3 +90,5 @@ body.light-theme .analytics-dashboard .an-trend-controls select { background:#f6
 .an-info-popover button:focus-visible { outline:2px solid #8abfff; outline-offset:2px; }
 body.light-theme .an-info-popover { background:#f8fbff; color:#17365d; }
 @media(max-width:600px) { .analytics-dashboard .an-icon svg { width:25px; height:25px; } }
+
+.an-data-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -2354,38 +2354,34 @@ body.dark-theme .escalation-badge.priority-high {
      * immediately reopen.
      */
     const acknowledgedAlerts = new Set();
-    const reportedAlertDisplays = new Set();
+    let alertPending = false;
 
-    function showToast(message, incidentId) {
-      if (window.quietspacePreferences?.toast_enabled === false || window.quietspacePreferences?.quietscore_visual === false) return;
-      if (acknowledgedAlerts.has(incidentId)) {
-        return;
-      }
-
+    async function showToast(message, incidentId) {
       const toast = document.getElementById("toast");
-      const toastMessage =
-        document.getElementById("toastMessage");
+      if (window.quietspacePreferences?.toast_enabled === false || window.quietspacePreferences?.quietscore_visual === false ||
+          document.visibilityState !== "visible" || acknowledgedAlerts.has(incidentId) ||
+          alertPending || toast.classList.contains("show")) return;
 
-      toastMessage.textContent = message;
-      toast.dataset.incidentId = incidentId;
-      toast.classList.add("show");
-      if (document.visibilityState === "visible" && !reportedAlertDisplays.has(incidentId)) {
-        reportedAlertDisplays.add(incidentId);
-        fetch(`/api/incidents/${incidentId}/alert-displayed`, { method: "POST" }).then(response => {
-          if (!response.ok) reportedAlertDisplays.delete(incidentId);
-        }).catch(() => reportedAlertDisplays.delete(incidentId));
+      alertPending = true;
+      try {
+        const response = await fetch(`/api/incidents/${incidentId}/alert-displayed`, { method: "POST" });
+        if (!response.ok) return;
+        const result = await response.json();
+        acknowledgedAlerts.add(incidentId);
+        // The per-account receipt is unique, so other open dashboard tabs skip the same alert.
+        if (!result.recorded) return;
+        document.getElementById("toastMessage").textContent = message;
+        toast.dataset.incidentId = incidentId;
+        toast.classList.add("show");
+      } catch (error) {
+        console.error("Staff alert could not be claimed:", error.message);
+      } finally {
+        alertPending = false;
       }
     }
 
     function closeToast() {
-      const toast = document.getElementById("toast");
-      const incidentId = toast.dataset.incidentId;
-
-      if (incidentId) {
-        acknowledgedAlerts.add(Number(incidentId));
-      }
-
-      toast.classList.remove("show");
+      document.getElementById("toast").classList.remove("show");
     }
 
     function toggleSidebar() {
