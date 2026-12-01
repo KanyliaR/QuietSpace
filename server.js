@@ -16,6 +16,7 @@ const PORT = process.env.PORT || 3000;
 // Middleware
 // -----------------------------
 
+app.post("/api/calibration/agent/result", express.json({ limit: "256kb" }));
 app.use(express.json({ limit: "16kb" }));
 
 // -----------------------------
@@ -124,15 +125,28 @@ app.use("/webpages", (req, res, next) => {
   res.type("html").send(html.replace("<head>", `<head><script>window.quietspaceUser=${bootstrap};</script><link rel="stylesheet" href="/webpages/staff-controls.css"><script src="/webpages/escalation-ui.js"></script><script src="/webpages/report-overview.js"></script><script src="/webpages/staff.js"></script><script defer src="/webpages/session-activity.js"></script>`));
 });
 app.use("/webpages", express.static(path.join(__dirname, "webpages")));
-// Serve only the standalone utility's existing web assets, behind the app's admin session.
+// Calibration is Pi-only in production. Local development can test browser capture.
+const calibrationLaptopMode = process.env.NODE_ENV !== 'production';
+const calibrationAssets = new Set(['index.html', 'calibration.css', 'calibration.js', 'analysis.js']);
+if (calibrationLaptopMode) calibrationAssets.add('audio/laptop.js');
 app.use('/calibration', (req,res,next)=>{
   if(!req.user)return res.redirect('/webpages/login.html?restricted=1');
   if(req.user.role!=='admin')return res.status(403).send('Access denied for this role.');
   let file;try{file=decodeURIComponent(req.path).replace(/^\//,'');}catch{return res.status(400).end();}
   if(!file) {if(!req.originalUrl.split('?')[0].endsWith('/'))return res.redirect('/calibration/');file='index.html';}
-  if(!['index.html','calibration.css','calibration.js','analysis.js','audio/laptop.js'].includes(file))return res.status(404).end();
-  res.set('Cache-Control','no-store');
-  if(file==='index.html')return res.type('html').send(fs.readFileSync(path.join(__dirname,'calibration',file),'utf8').replace('</head>','<script defer src="/webpages/session-activity.js"></script></head>'));
+  if (!calibrationAssets.has(file)) return res.status(404).end();
+  res.set('Cache-Control', 'no-store');
+  if (file === 'index.html') {
+    const localControls = calibrationLaptopMode
+      ? '<label id="captureModeControl">Capture mode <select id="captureMode"><option value="pi">Raspberry Pi Mode — Actual Calibration</option><option value="laptop">Laptop Mode — Testing Only</option></select></label>'
+      : '';
+    const localScript = calibrationLaptopMode ? '<script defer src="audio/laptop.js"></script>' : '';
+    if (!calibrationLaptopMode) res.set('Permissions-Policy', 'microphone=()');
+    const html = fs.readFileSync(path.join(__dirname, 'calibration', file), 'utf8');
+    return res.type('html').send(html.replace('<!-- Local capture controls -->', localControls)
+      .replace('</head>', '<meta name="quietspace-calibration-relay">' + localScript +
+        '<script defer src="/webpages/session-activity.js"></script></head>'));
+  }
   res.sendFile(path.join(__dirname,'calibration',file));
 });
 app.use("/images", express.static(path.join(__dirname, "images")));
@@ -426,7 +440,8 @@ app.use((req, res) => {
 // -----------------------------
 
 app.use((err, req, res, next) => {
-  console.error("Request failed:", err.code || err.message);
+  if (req.path.startsWith("/api/calibration/")) console.error("Calibration request failed");
+  else console.error("Request failed:", err.code || err.message);
   if (res.headersSent) return res.end();
   const status = [400, 401, 403, 404, 409, 413, 429].includes(err.status) ? err.status : 500;
   res.status(status).json({ message: status === 500 ? "Request could not be completed" : err.publicMessage || "Invalid request body" });

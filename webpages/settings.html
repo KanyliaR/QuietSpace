@@ -2032,9 +2032,9 @@
 
             name="yellow-threshold"
 
-            min="2"
+            min="0"
 
-            max="30"
+            max="499"
 
             value="10"
 
@@ -2074,9 +2074,9 @@
 
             name="red-threshold"
 
-            min="5"
+            min="1"
 
-            max="50"
+            max="500"
 
             value="17"
 
@@ -2504,7 +2504,8 @@
 
       meterSummary.style.color = "var(--text-muted)";
 
-      meterSummary.textContent = `Green: 0–${yellow - 1} | Yellow: ${yellow}–${red - 1} | Red: ${red}+`;
+      const greenRange = yellow === 0 ? "none" : `0–${yellow - 1}`;
+      meterSummary.textContent = `Green: ${greenRange} | Yellow: ${yellow}–${red - 1} | Red: ${red}+`;
 
 
 
@@ -2520,7 +2521,7 @@
 
       meterGreen.style.width = `${greenPct}%`;
 
-      meterGreen.textContent = `Quiet (0–${yellow - 1})`;
+      meterGreen.textContent = `Quiet (${greenRange})`;
 
 
 
@@ -2616,8 +2617,8 @@
       if(document.getElementById('saveBtn').disabled)return;
       clearAllErrors();
       const yellow=Number(document.getElementById('yellow-threshold').value),red=Number(document.getElementById('red-threshold').value);
-      if(!Number.isFinite(yellow)||yellow<0){highlightError('yellow-threshold','Enter a valid Yellow threshold.');return;}
-      if(!Number.isFinite(red)||red<=yellow||red>200){highlightError('red-threshold','Red must be higher than Yellow and no greater than 200.');return;}
+      if(!Number.isInteger(yellow)||yellow<0||yellow>499){highlightError('yellow-threshold','Enter a whole-number Yellow threshold from 0 to 499.');return;}
+      if(!Number.isInteger(red)||red<=yellow||red>500){highlightError('red-threshold','Red must be a whole number higher than Yellow and no greater than 500.');return;}
       const securityPolicy={};
       for(const [id,key,max] of [['max-login-attempts','maxLoginAttempts',20],['lockout-minutes','lockoutMinutes',1440],['auto-logout-minutes','autoLogoutMinutes',240]]){
         const value=Number(document.getElementById(id).value);
