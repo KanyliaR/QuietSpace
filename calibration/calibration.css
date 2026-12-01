@@ -9,3 +9,5 @@
 .calibration-settings-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
 .calibration-settings-row>.panel{min-width:0}
 @media(max-width:600px){.calibration-settings-row{grid-template-columns:1fr}}
+
+#piConnect[hidden], #piPicker[hidden], #captureModeControl[hidden] { display: none; }

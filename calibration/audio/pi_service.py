@@ -122,6 +122,63 @@ class Calibration:
         finally:
             if temp.exists():temp.unlink()
         return config
+def execute(calibration, operation, body=None):
+    """Execute a calibration operation for either transport."""
+    c = calibration
+    try:
+        if operation in ('stop', 'reset'):
+            c.stop()
+        with c.lock:
+            if operation == 'status':
+                try:
+                    import sounddevice as sd
+                    devices = [{'id': i, 'name': d['name']} for i, d in enumerate(sd.query_devices())
+                               if d['max_input_channels'] > 0]
+                except Exception as error:
+                    return {'error': 'Pi audio unavailable: ' + str(error)}, 503
+                return {'devices': devices, 'revision': c.revision, 'microphone': c.device, 'source': 'pi'}, 200
+            if operation == 'data':
+                c.lease = time.monotonic()
+                # Snapshot under the capture lock before serializing on the transport.
+                import copy
+                return copy.deepcopy({'current': c.current, 'sessions': c.sessions, 'revision': c.revision}), 200
+            if operation == 'configs':
+                return c.versions(), 200
+            if operation.startswith('configs/'):
+                version = operation.split('/', 1)[1]
+                config = next((v for v in c.versions() if v['configurationVersion'] == version), None)
+                if not config:
+                    raise ValueError('Approved version not found')
+                return config, 200
+            if operation == 'stop':
+                return {'stopped': True}, 200
+            if operation == 'start':
+                return c.start(body), 200
+            if operation == 'edit':
+                c.edit(body)
+                return {'updated': True}, 200
+            if operation == 'reset':
+                c.sessions = []
+                c.invalidate()
+                return {'reset': True}, 200
+            if operation == 'approve':
+                return c.save(body), 201
+            if operation == 'restore':
+                if c.current:
+                    raise ValueError('Stop capture before restoring a configuration')
+                prior = next((v for v in c.versions() if v['configurationVersion'] == body.get('version')), None)
+                if not prior:
+                    raise ValueError('Approved version not found')
+                return c.write_config(prior['yellowThreshold'], prior['redThreshold'], {
+                    'restoredFrom': prior['configurationVersion'], 'microphones': prior.get('microphones', []),
+                    'analysis': prior.get('analysis')
+                }), 201
+        return {'error': 'Unknown calibration operation'}, 404
+    except ImportError:
+        return {'error': 'Install Pi audio dependencies from requirements-pi.txt'}, 503
+    except Exception as error:
+        return {'error': str(error)}, 400
+
 class Server(http.server.ThreadingHTTPServer): daemon_threads=True
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -136,54 +193,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return True
     def do_GET(self):
         if self.path.startswith('/api/'):
-            if not self.authorized():return
-            try:
-                c=self.server.calibration
-                with c.lock:
-                    if self.path=='/api/status':
-                        devices=[]
-                        try:
-                            import sounddevice as sd
-                            devices=[{'id':i,'name':d['name']} for i,d in enumerate(sd.query_devices()) if d['max_input_channels']>0]
-                        except Exception as e:return self.respond({'error':'Pi audio unavailable: '+str(e)},503)
-                        return self.respond({'devices':devices,'revision':c.revision,'microphone':c.device,'source':'pi'})
-                    if self.path=='/api/data':c.lease=time.monotonic();return self.respond({'current':c.current,'sessions':c.sessions,'revision':c.revision})
-                    if self.path=='/api/configs':return self.respond(c.versions())
-                    if self.path.startswith('/api/configs/'):
-                        version=self.path.rsplit('/',1)[1];config=next((v for v in c.versions() if v['configurationVersion']==version),None)
-                        if not config:raise ValueError('Approved version not found')
-                        return self.respond(config)
-                self.respond({'error':'Unknown API'},404)
-            except Exception as e:self.respond({'error':str(e)},400)
-            return
+            if not self.authorized(): return
+            operation = self.path[5:]
+            if operation not in ('status', 'data', 'configs') and not operation.startswith('configs/'):
+                return self.respond({'error': 'Unknown API'}, 404)
+            return self.respond(*execute(self.server.calibration, operation))
         file={'/':'index.html','/index.html':'index.html','/calibration.css':'calibration.css','/calibration.js':'calibration.js','/analysis.js':'analysis.js','/audio/laptop.js':'audio/laptop.js'}.get(self.path.split('?')[0])
         if not file:self.send_error(404);return
         raw=(ROOT/file).read_bytes();self.send_response(200);self.send_header('Content-Type','text/html' if file.endswith('html') else 'text/css' if file.endswith('css') else 'text/javascript');self.send_header('Cache-Control','no-store');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; frame-ancestors 'none'");self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(raw)
     def do_POST(self):
-        if not self.authorized():return
+        if not self.authorized(): return
         try:
-            size=int(self.headers.get('Content-Length','0'))
-            if not 0<size<=4096:raise ValueError('Request body size invalid')
-            body=json.loads(self.rfile.read(size))
-            if not isinstance(body,dict) or body.get('mode')!='pi':raise ValueError('Only Pi Mode commands are permitted')
-            c=self.server.calibration
-            if self.path=='/api/stop':c.stop();return self.respond({'stopped':True})
-            if self.path=='/api/reset':c.stop()
-            with c.lock:
-                if self.path=='/api/start':return self.respond(c.start(body))
-                if self.path=='/api/edit':c.edit(body);return self.respond({'updated':True})
-                if self.path=='/api/reset':c.sessions=[];c.invalidate();return self.respond({'reset':True})
-                if self.path=='/api/approve':return self.respond(c.save(body),201)
-                if self.path=='/api/restore':
-                    if c.current:raise ValueError('Stop capture before restoring a configuration')
-                    prior=next((v for v in c.versions() if v['configurationVersion']==body.get('version')),None)
-                    if not prior:raise ValueError('Approved version not found')
-                    return self.respond(c.write_config(prior['yellowThreshold'],prior['redThreshold'],{'restoredFrom':prior['configurationVersion'],'microphones':prior.get('microphones',[]),'analysis':prior.get('analysis')}),201)
-            self.respond({'error':'Unknown command'},404)
-        except ImportError:self.respond({'error':'Install Pi audio dependencies from requirements-pi.txt'},503)
-        except Exception as e:self.respond({'error':str(e)},400)
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 4096: raise ValueError('Request body size invalid')
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict) or body.get('mode') != 'pi':
+                raise ValueError('Only Pi Mode commands are permitted')
+        except ValueError as error:
+            return self.respond({'error': str(error)}, 400)
+        operation = self.path[5:] if self.path.startswith('/api/') else ''
+        if operation not in ('start', 'stop', 'edit', 'reset', 'approve', 'restore'):
+            return self.respond({'error': 'Unknown command'}, 404)
+        return self.respond(*execute(self.server.calibration, operation, body))
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=8765);parser.add_argument('--config-dir',default=str(ROOT/'config'));args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=8765);parser.add_argument('--config-dir',default=str(ROOT/'config'))
+    parser.add_argument('--azure-origin')
+    parser.add_argument('--credential-file', type=pathlib.Path)
+    args = parser.parse_args()
+    if args.azure_origin or args.credential_file:
+        if not args.azure_origin or not args.credential_file:
+            parser.error('Azure relay mode requires both --azure-origin and --credential-file')
+        from azure_relay import run
+        run(args.azure_origin, args.credential_file, Calibration(args.config_dir), execute)
+        return
     token=os.environ.get('QUIETSPACE_CALIBRATION_TOKEN') or secrets.token_urlsafe(32)
     if len(token)<24:raise SystemExit('Use a service token of at least 24 characters')
     server=Server(('127.0.0.1',args.port),Handler);server.token=token;server.allowed_hosts={f'127.0.0.1:{args.port}',f'localhost:{args.port}'};server.calibration=Calibration(args.config_dir)
