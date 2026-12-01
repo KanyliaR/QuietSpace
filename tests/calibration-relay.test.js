@@ -89,6 +89,45 @@ test('relay binds calibration to the registered Pi and its paired admin session'
   for (let i = 0; i < 5; i++) assert.equal((await pair(12, secondToken)).status, 403);
   assert.equal((await pair(12, token)).status, 409);
 
+  async function connectAndPair() {
+    const nextToken = randomBytes(32).toString('base64url');
+    const connected = await agent('connect', { pairingDigest: digest(nextToken) });
+    assert.equal(connected.status, 200);
+    const { link } = await connected.json();
+    const paired = await pair(12, nextToken);
+    assert.equal(paired.status, 200);
+    const { session } = await paired.json();
+    return { link, path: '/sessions/' + session };
+  }
+
+  // The previously rate-limited pairing window can be discarded after agent inactivity.
+  clock += 8000;
+  const renewed = await connectAndPair();
+  async function advanceWithAgent(link, milliseconds) {
+    // Exercise agent liveness without renewing the independent browser lease.
+    while (milliseconds > 0) {
+      const step = Math.min(milliseconds, 5000);
+      clock += step;
+      milliseconds -= step;
+      assert.equal((await agent('result', { link })).status, 204);
+    }
+  }
+  const keepalive = () => request(renewed.path, { method: 'GET', owner: 'admin-A' });
+  await advanceWithAgent(renewed.link, 179999);
+  assert.equal((await keepalive()).status, 204);
+  await advanceWithAgent(renewed.link, 179999);
+  clock++;
+  assert.equal((await keepalive()).status, 410);
+
+  const disconnected = await connectAndPair();
+  const queued = request(disconnected.path + '/command', {
+    owner: 'admin-A', body: { operation: 'data' }
+  });
+  assert.equal((await agent('poll', { link: disconnected.link })).status, 200);
+  assert.equal((await request(disconnected.path, { method: 'DELETE', owner: 'admin-A' })).status, 204);
+  assert.equal((await queued).status, 410);
+  assert.equal((await agent('poll', { link: disconnected.link })).status, 410);
+
   const fresh = await (await agent('connect', { pairingDigest: digest(secondToken) }, otherKey)).json();
   // Keep the Pi connected while the independent two-minute pairing window expires.
   for (let i = 0; i < 16; i++) {
