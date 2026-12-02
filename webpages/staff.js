@@ -247,6 +247,7 @@
         if(['dark','light','system'].includes(saved.theme))localStorage.setItem('quietspace_theme',saved.theme);
         window.quietspaceSecurityPolicy=settings.security_policy;
         if(typeof loadSettings==='function')loadSettings();
+        if(typeof initializeRedCountdown==='function')initializeRedCountdown(settings.redCountdownSeconds);
         document.getElementById('saveBtn').disabled=false;
       }catch(error){window.showAlert?.('Unable to load server settings. Refresh before saving.','error');}
     }

@@ -132,32 +132,32 @@ test('a running AudioContext whose audio clock stops is detected',async()=>{
 
 test('a config poll updates the next red countdown while the active ring and timer retain their duration',async()=>{
  const page=display();
- page.state.configuredDuration=8;
+ page.state.configuredDuration=120;
  await page.flush();
  await page.advance(1200);
  page.state.sample=145;
  await page.advance(3000);
  assert.equal(page.evaluate('currentState'),'red');
  const started=page.evaluate('countdownStart');
- assert.equal(page.evaluate('redLockEndsAt'),started+8000);
- assert.equal(page.evaluate('activeRedDuration'),8000);
+ assert.equal(page.evaluate('redLockEndsAt'),started+120000);
+ assert.equal(page.evaluate('activeRedDuration'),120000);
 
- page.state.configuredDuration=5;
+ page.state.configuredDuration=300;
  await page.advance(2000);
- assert.equal(page.evaluate('configuredRedDuration'),5000);
- assert.equal(page.evaluate('redLockEndsAt'),started+8000);
+ assert.equal(page.evaluate('configuredRedDuration'),300000);
+ assert.equal(page.evaluate('redLockEndsAt'),started+120000);
  const remainder=page.evaluate('redLockEndsAt-Date.now()');
- assert.equal(page.element('countdownTimer').textContent,'00:0'+Math.ceil(remainder/1000));
- const expectedOffset=page.evaluate('circumference')*(1-remainder/8000);
+ assert.equal(page.element('countdownTimer').textContent,'01:'+String(Math.ceil(remainder/1000)-60).padStart(2,'0'));
+ const expectedOffset=page.evaluate('circumference')*(1-remainder/120000);
  assert.ok(Math.abs(page.element('countdownProgress').style.strokeDashoffset-expectedOffset)<0.000001);
 
  await page.advance(remainder+50);
- assert.equal(page.evaluate('activeRedDuration'),5000);
+ assert.equal(page.evaluate('activeRedDuration'),300000);
  assert.equal(page.calls.filter(call=>call.path==='/api/incidents/escalate').length,1);
  assert.equal(page.element('countdownCard').classList.contains('hidden'),false);
- assert.equal(page.element('countdownTimer').textContent,'00:05');
+ assert.equal(page.element('countdownTimer').textContent,'05:00');
  page.state.sample=128;
- await page.advance(5000);
+ await page.advance(300000);
  assert.equal(page.evaluate('currentState'),'green');
  assert.equal(page.element('countdownCard').classList.contains('hidden'),true);
  assert.equal(page.context.document.body.classList.contains('red-countdown'),false);

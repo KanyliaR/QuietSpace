@@ -2095,13 +2095,23 @@
         </div>
 
         <div class="setting-row" id="row-red-countdown">
-          <label class="setting-label" for="red-countdown-seconds">Red countdown duration</label>
+          <label class="setting-label" for="red-countdown-minutes">Red Countdown Duration</label>
           <div class="policy-unit-input">
-            <input class="input-box" id="red-countdown-seconds" type="number" min="1" max="3600" step="1" value="120" required aria-describedby="red-countdown-hint error-red-countdown-seconds" oninput="clearError('red-countdown-seconds')">
-            <span>seconds</span>
+            <select class="input-box" id="red-countdown-minutes" aria-describedby="red-countdown-hint red-countdown-status" disabled>
+              <option value="2" selected>2 minutes</option>
+              <option value="3">3 minutes</option>
+              <option value="4">4 minutes</option>
+              <option value="5">5 minutes</option>
+              <option value="6">6 minutes</option>
+              <option value="7">7 minutes</option>
+              <option value="8">8 minutes</option>
+              <option value="9">9 minutes</option>
+              <option value="10">10 minutes</option>
+            </select>
           </div>
-          <span class="setting-hint" id="red-countdown-hint">Applies when a new countdown starts. Default: 120 seconds.</span>
-          <div class="error-text" id="error-red-countdown-seconds"></div>
+          <p class="setting-hint" id="red-countdown-hint">Applies to the next countdown in every room. Default: 2 minutes.</p>
+          <button class="btn btn-primary" type="button" id="save-red-countdown" disabled>Save Countdown Duration</button>
+          <p class="setting-hint" id="red-countdown-status" role="status"></p>
         </div>
 
       </section>
@@ -2169,7 +2179,6 @@
       yellowThreshold: 10,
 
       redThreshold: 17,
-      redCountdownSeconds: 120,
 
       roomAmount: 3,
 
@@ -2590,7 +2599,6 @@
 
       document.getElementById('yellow-threshold').value=settings.yellowThreshold;
       document.getElementById('red-threshold').value=settings.redThreshold;
-      document.getElementById('red-countdown-seconds').value=settings.redCountdownSeconds;
       const policy=window.quietspaceSecurityPolicy||{maxLoginAttempts:5,lockoutMinutes:15,autoLogoutMinutes:30,lockoutTime:true,automaticLogout:true,sessionsExpire:false};
       for(const [id,key] of [['max-login-attempts','maxLoginAttempts'],['lockout-minutes','lockoutMinutes'],['auto-logout-minutes','autoLogoutMinutes']])document.getElementById(id).value=policy[key];
       for(const [id,key] of [['lockout-time','lockoutTime'],['automatic-logout','automaticLogout'],['sessions-expire','sessionsExpire']])document.getElementById(id).checked=policy[key];
@@ -2625,17 +2633,50 @@
 
     // ----------------------------------------------------
 
+    function initializeRedCountdown(savedSeconds) {
+      const input = document.getElementById('red-countdown-minutes');
+      const save = document.getElementById('save-red-countdown');
+      const status = document.getElementById('red-countdown-status');
+      let saved = savedSeconds / 60;
+      input.value = String(saved);
+      input.disabled = false;
+      const update = message => {
+        const dirty = Number(input.value) !== saved;
+        status.textContent = message ?? (dirty ? `Unsaved changes. Saved: ${saved} minutes.` : `Saved: ${saved} minutes.`);
+        save.disabled = !dirty;
+      };
+      input.onchange = () => update();
+      save.onclick = async () => {
+        const minutes = Number(input.value);
+        if (!Number.isInteger(minutes) || minutes < 2 || minutes > 10 || minutes === saved) return;
+        save.disabled = input.disabled = true;
+        status.textContent = 'Saving countdown duration…';
+        try {
+          const response = await fetch('/api/settings/red-countdown', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ redCountdownSeconds: minutes * 60 })
+          });
+          const result = await response.json();
+          if (!response.ok || result.redCountdownSeconds !== minutes * 60)
+            throw Error(!response.ok && result.message || 'The server did not confirm the saved duration.');
+          saved = result.redCountdownSeconds / 60;
+          update(`Countdown duration saved at ${saved} minutes for all rooms.`);
+        } catch (error) {
+          update(`Save failed: ${error.message} Unsaved changes. Saved: ${saved} minutes.`);
+        } finally {
+          input.disabled = false;
+        }
+      };
+      update();
+    }
+
     async function saveSettings() {
       if(document.getElementById('saveBtn').disabled)return;
       clearAllErrors();
       const yellow=Number(document.getElementById('yellow-threshold').value),red=Number(document.getElementById('red-threshold').value);
       if(!Number.isInteger(yellow)||yellow<0||yellow>499){highlightError('yellow-threshold','Enter a whole-number Yellow threshold from 0 to 499.');return;}
       if(!Number.isInteger(red)||red<=yellow||red>500){highlightError('red-threshold','Red must be a whole number higher than Yellow and no greater than 500.');return;}
-      const durationInput=document.getElementById('red-countdown-seconds');
-      const redCountdownSeconds=Number(durationInput.value);
-      if (!Number.isInteger(redCountdownSeconds)||redCountdownSeconds<1||redCountdownSeconds>3600) {
-        highlightError('red-countdown-seconds','Enter a whole number from 1 to 3600 seconds.'); return;
-      }
       const securityPolicy={};
       for(const [id,key,max] of [['max-login-attempts','maxLoginAttempts',20],['lockout-minutes','lockoutMinutes',1440],['auto-logout-minutes','autoLogoutMinutes',240]]){
         const value=Number(document.getElementById(id).value);
@@ -2646,7 +2687,8 @@
       securityPolicy.automaticLogout=document.getElementById('automatic-logout').checked;
       securityPolicy.sessionsExpire=document.getElementById('sessions-expire').checked;
       let previous={};try{previous=JSON.parse(localStorage.getItem(STORAGE_KEY))||{};}catch{}
-      const updated={...previous,theme:currentTheme,yellowThreshold:yellow,redThreshold:red,redCountdownSeconds,securityPolicy,lastSaved:new Date().toISOString()};
+      const updated={...previous,theme:currentTheme,yellowThreshold:yellow,redThreshold:red,securityPolicy,lastSaved:new Date().toISOString()};
+      delete updated.redCountdownSeconds;
       const button=document.getElementById('saveBtn');button.disabled=true;
       try{
         const response=await fetch('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(updated)});
@@ -2664,7 +2706,7 @@
 
     async function resetSettings() {
 
-      if (!confirm("Are you sure you want to reset all settings to system defaults?")) {
+      if (!confirm("Are you sure you want to reset the display theme, thresholds, and security policies to their defaults?")) {
 
         return;
 
@@ -2694,7 +2736,7 @@
       window.quietspaceSecurityPolicy={maxLoginAttempts:5,lockoutMinutes:15,autoLogoutMinutes:30,lockoutTime:true,automaticLogout:true,sessionsExpire:false};
       loadSettings();
 
-      showAlert("All settings have been reset to system defaults.", "info");
+      showAlert("Display theme, thresholds, and security policies reset to defaults.", "info");
 
     }
 

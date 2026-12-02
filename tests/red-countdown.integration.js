@@ -72,9 +72,10 @@ test('Admin countdown settings reach device config and are pinned for each incid
       assert.equal(response.status, 200);
       return response.json();
     };
-    const save = (seconds, cookie = admin) => request('/api/settings', {
-      method: 'PUT', cookie, body: { yellowThreshold: 10, redThreshold: 17, redCountdownSeconds: seconds }
+    const save = (seconds, cookie = admin) => request('/api/settings/red-countdown', {
+      method: 'PUT', cookie, body: { redCountdownSeconds: seconds, yellowThreshold: 99, redThreshold: 100 }
     });
+    const saveGeneral = body => request('/api/settings', { method: 'PUT', cookie: admin, body });
     async function incident(action, extra = {}) {
       const response = await request('/api/incidents/' + action, {
         method: 'POST', device: true, body: { room_id: 1, request_id: randomUUID(), ...extra }
@@ -84,32 +85,38 @@ test('Admin countdown settings reach device config and are pinned for each incid
     }
 
     for (const room of devices.keys()) assert.equal((await config(room)).redCountdownSeconds, 120);
-    assert.equal((await save(60, monitor)).status, 403);
-    for (const invalid of [0, 3601, 1.5, '60', null]) assert.equal((await save(invalid)).status, 400);
+    assert.equal((await request('/api/settings/red-countdown', { method: 'PUT', body: { redCountdownSeconds: 300 } })).status, 401);
+    assert.equal((await save(300, monitor)).status, 403);
+    for (const invalid of [0, 119, 121, 150, 601, 660, '300', null, undefined])
+      assert.equal((await save(invalid)).status, 400);
+    assert.equal((await saveGeneral({ yellowThreshold: 10, redThreshold: 17, redCountdownSeconds: 150 })).status, 400);
     assert.equal((await incident('start', { trigger_level: 'red' })).timer_duration_seconds, 120);
     const oldIncident = (await config()).incident;
-    assert.equal((await save(45)).status, 200);
+    const result = await save(300);
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).redCountdownSeconds, 300);
+    assert.equal((await (await request('/api/settings', { cookie: admin })).json()).redCountdownSeconds, 300);
     const next = await config();
-    assert.equal(next.redCountdownSeconds, 45);
+    assert.equal(next.redCountdownSeconds, 300);
     const [future] = await connection.query("INSERT INTO rooms (room_name,location) VALUES ('Future room','Test library')");
     await registerDevice(future.insertId);
     for (const room of devices.keys()) {
       const roomConfig = await config(room);
       assert.equal(roomConfig.room_id, room);
-      assert.equal(roomConfig.redCountdownSeconds, 45);
+      assert.equal(roomConfig.redCountdownSeconds, 300);
     }
     assert.deepEqual([next.yellowThreshold, next.redThreshold], [10, 17]);
     assert.deepEqual(next.incident, oldIncident);
     const [[settings]] = await connection.query('SELECT staff_settings FROM system_settings WHERE id=1');
     const savedSettings = typeof settings.staff_settings === 'string' ? JSON.parse(settings.staff_settings) : settings.staff_settings;
-    assert.equal(savedSettings.redCountdownSeconds, 45);
-    assert.equal((await incident('escalate')).timer_duration_seconds, 45);
-    assert.equal((await config()).incident.timer_duration_seconds, 45);
-    assert.equal((await save(undefined)).status, 200);
-    assert.equal((await config()).redCountdownSeconds, 45);
+    assert.equal(savedSettings.redCountdownSeconds, 300);
+    assert.equal((await incident('escalate')).timer_duration_seconds, 300);
+    assert.equal((await config()).incident.timer_duration_seconds, 300);
+    assert.equal((await saveGeneral({ yellowThreshold: 10, redThreshold: 17 })).status, 200);
+    assert.equal((await config()).redCountdownSeconds, 300);
     await incident('resolve');
     assert.equal((await config()).incident, null);
-    assert.equal((await incident('start', { trigger_level: 'red' })).timer_duration_seconds, 45);
+    assert.equal((await incident('start', { trigger_level: 'red' })).timer_duration_seconds, 300);
   } finally {
     if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
     if (appDatabase) await appDatabase.promise().end();
