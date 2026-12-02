@@ -2094,6 +2094,16 @@
 
         </div>
 
+        <div class="setting-row" id="row-red-countdown">
+          <label class="setting-label" for="red-countdown-seconds">Red countdown duration</label>
+          <div class="policy-unit-input">
+            <input class="input-box" id="red-countdown-seconds" type="number" min="1" max="3600" step="1" value="120" required aria-describedby="red-countdown-hint error-red-countdown-seconds" oninput="clearError('red-countdown-seconds')">
+            <span>seconds</span>
+          </div>
+          <span class="setting-hint" id="red-countdown-hint">Applies when a new countdown starts. Default: 120 seconds.</span>
+          <div class="error-text" id="error-red-countdown-seconds"></div>
+        </div>
+
       </section>
 
 
@@ -2159,6 +2169,7 @@
       yellowThreshold: 10,
 
       redThreshold: 17,
+      redCountdownSeconds: 120,
 
       roomAmount: 3,
 
@@ -2579,6 +2590,7 @@
 
       document.getElementById('yellow-threshold').value=settings.yellowThreshold;
       document.getElementById('red-threshold').value=settings.redThreshold;
+      document.getElementById('red-countdown-seconds').value=settings.redCountdownSeconds;
       const policy=window.quietspaceSecurityPolicy||{maxLoginAttempts:5,lockoutMinutes:15,autoLogoutMinutes:30,lockoutTime:true,automaticLogout:true,sessionsExpire:false};
       for(const [id,key] of [['max-login-attempts','maxLoginAttempts'],['lockout-minutes','lockoutMinutes'],['auto-logout-minutes','autoLogoutMinutes']])document.getElementById(id).value=policy[key];
       for(const [id,key] of [['lockout-time','lockoutTime'],['automatic-logout','automaticLogout'],['sessions-expire','sessionsExpire']])document.getElementById(id).checked=policy[key];
@@ -2619,6 +2631,11 @@
       const yellow=Number(document.getElementById('yellow-threshold').value),red=Number(document.getElementById('red-threshold').value);
       if(!Number.isInteger(yellow)||yellow<0||yellow>499){highlightError('yellow-threshold','Enter a whole-number Yellow threshold from 0 to 499.');return;}
       if(!Number.isInteger(red)||red<=yellow||red>500){highlightError('red-threshold','Red must be a whole number higher than Yellow and no greater than 500.');return;}
+      const durationInput=document.getElementById('red-countdown-seconds');
+      const redCountdownSeconds=Number(durationInput.value);
+      if (!Number.isInteger(redCountdownSeconds)||redCountdownSeconds<1||redCountdownSeconds>3600) {
+        highlightError('red-countdown-seconds','Enter a whole number from 1 to 3600 seconds.'); return;
+      }
       const securityPolicy={};
       for(const [id,key,max] of [['max-login-attempts','maxLoginAttempts',20],['lockout-minutes','lockoutMinutes',1440],['auto-logout-minutes','autoLogoutMinutes',240]]){
         const value=Number(document.getElementById(id).value);
@@ -2629,7 +2646,7 @@
       securityPolicy.automaticLogout=document.getElementById('automatic-logout').checked;
       securityPolicy.sessionsExpire=document.getElementById('sessions-expire').checked;
       let previous={};try{previous=JSON.parse(localStorage.getItem(STORAGE_KEY))||{};}catch{}
-      const updated={...previous,theme:currentTheme,yellowThreshold:yellow,redThreshold:red,securityPolicy,lastSaved:new Date().toISOString()};
+      const updated={...previous,theme:currentTheme,yellowThreshold:yellow,redThreshold:red,redCountdownSeconds,securityPolicy,lastSaved:new Date().toISOString()};
       const button=document.getElementById('saveBtn');button.disabled=true;
       try{
         const response=await fetch('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(updated)});

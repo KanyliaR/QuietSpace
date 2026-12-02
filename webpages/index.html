@@ -520,10 +520,6 @@
     let demoStage = "green";
     let presentationPreview = false;
 
-    /*
-      Timer used by the red-state countdown.
-    */
-    let countdownInterval = null;
 
     /*
       Current prototype room.
@@ -566,6 +562,11 @@
     const EVALUATION_INTERVAL_MS = 1000;
     const YELLOW_MIN_HOLD_MS = 14000;
     const RED_TIME = 2 * 60 * 1000;
+    function redDurationMs(seconds) {
+      return Number.isInteger(seconds) && seconds >= 1 && seconds <= 3600 ? seconds * 1000 : RED_TIME;
+    }
+    let configuredRedDuration = RED_TIME;
+    let activeRedDuration = RED_TIME;
 
     /*
       Stores recent microphone samples used to calculate
@@ -587,7 +588,6 @@
     let redLockActive = false;
     let redLockEndsAt = null;
     let countdownStart = null;
-    let countdownFinished = false;
 
     /*
       SVG countdown circle measurements.
@@ -659,10 +659,10 @@
     */
     function updateCircle(remaining) {
       const clamped =
-        Math.max(0, remaining);
+        Math.max(0, Math.min(activeRedDuration, remaining));
 
       const percent =
-        clamped / RED_TIME;
+        clamped / activeRedDuration;
 
       const offset =
         circumference * (1 - percent);
@@ -816,32 +816,17 @@
       }
 
       countdownStart = Date.now();
-      countdownFinished = false;
+      activeRedDuration = configuredRedDuration;
 
       redLockActive = true;
       redLockEndsAt =
-        countdownStart + RED_TIME;
+        countdownStart + activeRedDuration;
 
       reportCard.classList.add("hidden");
       countdownCard.classList.remove("hidden");
       document.body.classList.add('red-countdown');
 
-      updateCircle(RED_TIME);
-
-      clearInterval(countdownInterval);
-
-      countdownInterval =
-        setInterval(() => {
-          const remaining =
-            redLockEndsAt - Date.now();
-
-          updateCircle(remaining);
-
-          if (remaining <= 0) {
-            clearInterval(countdownInterval);
-            countdownInterval = null;
-          }
-        }, 1000);
+      updateCircle(activeRedDuration);
     }
 
 
@@ -850,19 +835,16 @@
     */
     function resetCountdown() {
       countdownStart = null;
-      countdownFinished = false;
+      activeRedDuration = configuredRedDuration;
 
       redLockActive = false;
       redLockEndsAt = null;
-
-      clearInterval(countdownInterval);
-      countdownInterval = null;
 
       reportCard.classList.remove("hidden");
       countdownCard.classList.add("hidden");
       document.body.classList.remove('red-countdown');
 
-      updateCircle(RED_TIME);
+      updateCircle(activeRedDuration);
     }
 
 
@@ -1089,42 +1071,13 @@
         incident if the latest measured state is still red.
       */
       if (redLockActive) {
-        const remaining =
-          redLockEndsAt - now;
-
+        const remaining = redLockEndsAt - now;
         updateCircle(remaining);
-
-        if (
-          remaining <= 0 &&
-          !countdownFinished
-        ) {
-          countdownFinished = true;
-
-          if (
-            latestDetectedState === "red"
-          ) {
-            console.log(
-              "SEND ALERT TO STAFF"
-            );
-
-            escalateIncident();
-          }
-
-          redLockActive = false;
-          countdownStart = null;
-          redLockEndsAt = null;
-
-          countdownCard.classList.add(
-            "hidden"
-          );
-
-          reportCard.classList.remove(
-            "hidden"
-          );
-
-          setState(
-            latestDetectedState
-          );
+        if (remaining <= 0) {
+          const nextState = latestDetectedState;
+          if (nextState === "red") escalateIncident();
+          resetCountdown();
+          setState(nextState);
         }
       }
 
@@ -1266,8 +1219,8 @@
       thankYouText.textContent=({green:'Thank you for keeping this space quiet!',yellow:'Noise levels in this area are increasing.',red:'Elevated noise levels have been detected in this area.'})[state];
       messageText.textContent=({green:'Noise level is acceptable.',yellow:'Elevated noise levels may disrupt students studying in surrounding areas.',red:''})[state];
       if(state==='yellow')showWarningGuidance();else showReportQRCode();
-      reportCard.classList.toggle('hidden',state==='red');
       const showingCountdown=state==='red'&&redLockActive;
+      reportCard.classList.toggle('hidden',showingCountdown);
       document.body.classList.toggle('red-countdown',showingCountdown);
       countdownCard.classList.toggle('hidden',!showingCountdown);
     }
@@ -1276,21 +1229,43 @@
       document.getElementById('notificationDetail').textContent=recorded&&!preview?'In-app notification recorded; delivery/read confirmation is not implied.':'';
     }
     function restoreMonitoringDisplay(config) {
-      if(restoredStateApplied)return;restoredStateApplied=true;
-      const state=config?.current_state||'green';currentState=state;latestDetectedState=state;stateEnteredAt=Date.now();renderNoiseState(state);
-      if(state==='red'&&config?.incident?.timer_started_at){
-        const serverNow=Date.parse(config.server_time),start=Date.parse(config.incident.timer_started_at);
-        countdownStart=Date.now()-(serverNow-start);redLockEndsAt=countdownStart+RED_TIME;redLockActive=true;countdownFinished=false;
-        document.body.classList.add('red-countdown');countdownCard.classList.remove('hidden');
-        updateCircle(Math.max(0,redLockEndsAt-Date.now()));
-        notificationState(!!config.incident.notification_recorded);
+      if (restoredStateApplied) return;
+      restoredStateApplied = true;
+      const state = config?.current_state || 'green';
+      currentState = latestDetectedState = state;
+      stateEnteredAt = Date.now();
+      const incident = config?.incident;
+      if (state === 'red' && incident?.timer_started_at) {
+        const elapsed = Date.parse(config.server_time) - Date.parse(incident.timer_started_at);
+        if (Number.isFinite(elapsed)) {
+          activeRedDuration = redDurationMs(incident.timer_duration_seconds);
+          countdownStart = Date.now() - Math.max(0, elapsed);
+          redLockEndsAt = countdownStart + activeRedDuration;
+          redLockActive = true;
+          updateCircle(redLockEndsAt - Date.now());
+          notificationState(!!incident.notification_recorded);
+        }
       }
+      renderNoiseState(state);
     }
     function setState(state) {
       recordRoomState(state);currentState=state;stateEnteredAt=Date.now();
       if(state==='green'){resetCountdown();resolveIncident();}
       else if(state==='yellow')resetCountdown();
-      else{renderNoiseState(state);startCountdown();startIncident().then(result=>notificationState(!!result?.notification_recorded));}
+      else {
+        renderNoiseState(state);
+        startCountdown();
+        const started = countdownStart;
+        startIncident().then(result => {
+          if (currentState !== 'red' || !redLockActive || countdownStart !== started) return;
+          if (result?.timer_duration_seconds != null) {
+            activeRedDuration = redDurationMs(result.timer_duration_seconds);
+            redLockEndsAt = started + activeRedDuration;
+            updateCircle(redLockEndsAt - Date.now());
+          }
+          notificationState(!!result?.notification_recorded);
+        });
+      }
       renderNoiseState(state);
     }
     function showWarningGuidance() {
@@ -1359,7 +1334,7 @@
       renderNoiseState(demoStage);
       soundLevelText.textContent="SCREEN PREVIEW ONLY — monitoring and reports are unchanged";
       document.getElementById('demoButton').textContent='Preview Next Color';
-      if(demoStage==='red'){document.body.classList.add('red-countdown');countdownCard.classList.remove('hidden');updateCircle(RED_TIME);notificationState(false,true);}
+      if(demoStage==='red'){activeRedDuration=configuredRedDuration;reportCard.classList.add('hidden');document.body.classList.add('red-countdown');countdownCard.classList.remove('hidden');updateCircle(activeRedDuration);notificationState(false,true);}
     }
 
     function stopMicrophoneCapture() {
@@ -1375,7 +1350,7 @@
       audioContext = null; analyser = null; isMonitoring = false;
       if (!presentationPreview) resetCountdown(); levelSamples.length = 0;
       redLockActive = false; redLockEndsAt = null;
-      countdownStart = null; countdownFinished = false;
+      countdownStart = null;
       startButton.disabled = false;
     }
     const deviceControl = new QuietSpaceDeviceControl({
@@ -1392,7 +1367,10 @@
         if(resumeMicrophone&&!microphoneStarting&&kioskHealth.ready())await startMonitoring();
       },
       onState: (enabled, config) => {
-        if (config) controlSettings = { yellow: config.yellowThreshold, red: config.redThreshold };
+        if (config) {
+          controlSettings = { yellow: config.yellowThreshold, red: config.redThreshold };
+          configuredRedDuration = redDurationMs(config.redCountdownSeconds);
+        }
         const administrativePause=!enabled&&config&&deviceSession.authenticated;
         if(administrativePause){presentationPreview=false;renderAvailability('disabled');return;}
         if (presentationPreview) return;
