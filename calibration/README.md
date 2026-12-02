@@ -169,3 +169,24 @@ Created-file manifest (all paths relative to this directory):
 - `audio/laptop.js`, `audio/pi_service.py`, `audio/raspberry-pi.py`
 - `requirements-pi.txt`, `.gitignore`, `config/.gitkeep`, `README.md`
 - `tests/analysis.test.js`, `tests/laptop.test.js`, `tests/test_service.py`, `tests/browser.js`
+
+### Remember a calibration Pi
+
+On the Azure calibration page, sign in as a Library Admin, select the Pi and
+enter its fresh pairing token. Check **Remember This Device for my Admin
+account** before connecting. On later visits, select it under **Remembered
+devices** and choose **Reconnect to remembered Pi**. If it is offline, start
+its calibration service and retry. This uses the existing Pi agent protocol.
+
+Choose **Forget remembered Pi** to remove your account’s grant and end your
+calibration session on that Pi. Other Admins manage their own grants. Revoking
+the Pi’s calibration credential removes all grants for that credential. A
+different credential or room assignment requires a new manual pairing.
+Remembering a Pi stores only a server-side grant bound to your account, the Pi’s
+calibration credential hash and its room. It does not save tokens in the browser
+or turn on microphone capture when you reconnect.
+
+Deploy the additive table in `scripts/migrate-calibration-trust.js` before
+using these controls. It is included in `npm run migrate`; where the application
+account cannot run DDL, use an authorized database administrator to apply only
+this migration to an already migrated deployment. No Pi update is needed.

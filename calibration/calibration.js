@@ -60,6 +60,21 @@
   if (devices.some(device => String(device.id) === selected)) select.value = selected;
  }
 
+ async function loadTrustedDevices(preferred = $('trustedPi').value) {
+  const select = $('trustedPi');
+  const devices = await request(relayBase + '/trusted-devices');
+  select.replaceChildren(node('option', devices.length ? 'Select a remembered Pi' : 'No remembered Pis'));
+  select.firstChild.value = '';
+  for (const device of devices) {
+   const option = node('option', device.room_name + ' · ' + device.name + (device.online ? '' : ' · Offline'));
+   option.value = device.id;
+   select.append(option);
+  }
+  if (devices.some(device => String(device.id) === preferred)) select.value = preferred;
+  else if (devices.length === 1) select.value = String(devices[0].id);
+  updateControls();
+ }
+
  function endRelay() {
   clearInterval(heartbeat);
   heartbeat = null;
@@ -150,7 +165,7 @@
    Number.isInteger(approved.yellowThreshold) && Number.isInteger(approved.redThreshold) &&
    approved.yellowThreshold >= 0 && approved.yellowThreshold < approved.redThreshold && approved.redThreshold <= 500;
  }
- function updateControls(){const busy=!!current||operation;$('start').disabled=busy||!connected;$('stop').disabled=!current||operation;for(const id of ['testType','duration','microphone','location'])$(id).disabled=operation||!!current;for(const id of ['retry','resetTest','edit','exclude','analyze','resetAll','restoreVersion'])$(id).disabled=busy||id==='restoreVersion'&&(!connected||!$('versions').value);$('liveTest').disabled=operation||!!current&&!testing||!connected;$('liveTest').textContent=current&&testing?'Stop Live Test':'Test Adjusted Thresholds';$('approve').disabled=busy||!connected||!suggested||laptopMode();$('export').disabled=busy||!approved;$('apply').disabled=!canApply();$('versions').disabled=busy||!connected||laptopMode();$('connectPi').disabled=busy||!!relaySession;if(captureMode)captureMode.disabled=busy;for(const button of $('sessionRows').querySelectorAll('[data-delete-recording]'))button.disabled=busy||!connected;$('disconnectPi').hidden=!relaySession;$('targetDuration').textContent='/ '+clock(Number($('duration').value));}
+ function updateControls(){const busy=!!current||operation;$('start').disabled=busy||!connected;$('stop').disabled=!current||operation;for(const id of ['testType','duration','microphone','location'])$(id).disabled=operation||!!current;for(const id of ['retry','resetTest','edit','exclude','analyze','resetAll','restoreVersion'])$(id).disabled=busy||id==='restoreVersion'&&(!connected||!$('versions').value);$('liveTest').disabled=operation||!!current&&!testing||!connected;$('liveTest').textContent=current&&testing?'Stop Live Test':'Test Adjusted Thresholds';$('approve').disabled=busy||!connected||!suggested||laptopMode();$('export').disabled=busy||!approved;$('apply').disabled=!canApply();$('versions').disabled=busy||!connected||laptopMode();$('connectPi').disabled=busy||!!relaySession;if(azure){$('reconnectPi').disabled=busy||!!relaySession||!$('trustedPi').value;$('forgetPi').disabled=busy||!$('trustedPi').value;}if(captureMode)captureMode.disabled=busy;for(const button of $('sessionRows').querySelectorAll('[data-delete-recording]'))button.disabled=busy||!connected;$('disconnectPi').hidden=!relaySession;$('targetDuration').textContent='/ '+clock(Number($('duration').value));}
  function showPoint(p){if(!p)return;$('instantValue').textContent=p.instant;$('averageValue').textContent=p.smoothed;$('liveValue').textContent=p.smoothed;$('levelMeter').value=p.smoothed;$('warmup').textContent=p.ready?'Full three-second window · relative level, not dB':'Warming up — incomplete window excluded from analysis';try{const t=thresholds(),label=A.classify(p.smoothed,t.yellow,t.red);$('classification').textContent=`Target classification: ${label==='quiet'?'Green':label==='moderate'?'Yellow':'Red'} · yellow ${t.yellow} / red ${t.red}${p.ready?'':' · warming up'}`;$('classification').style.color=colors[label];}catch(e){$('classification').textContent=e.message;}}
  function render(){const selected=$('selectedSession').value;$('sessionRows').replaceChildren();$('selectedSession').replaceChildren(node('option','Select a recording'));$('selectedSession').firstChild.value='';$('statistics').replaceChildren();
   const historical = azure && !laptopMode() ? recordingHistory.filter(item => item.deviceId !== pairedDevice) : [];
@@ -188,19 +203,24 @@
  }
  async function stop(){if(!current)return;operation=true;updateControls();try{await api('stop',{});const data=await refreshPi();clearInterval(poll);poll=null;setConnection('Microphone stopped',false);$('recordingLabel').textContent='Recording complete · microphone released';if(!data.storageError)feedback('Recording stopped. Review the measured statistics or record the next condition.');invalidate();render();}finally{operation=false;updateControls();}}
  async function failCapture(e){endRelay();clearInterval(poll);poll=null;current=null;connected=laptopMode();invalidate();setConnection('Capture interrupted',false);feedback(e.message+' Repeat this interrupted recording.',true);render();}
- async function connect() {
+ async function connect(reconnect = false) {
   if (operation || relaySession) return;
   operation = true;
   updateControls();
   try {
    const token = $('token').value.trim();
    if (azure) {
-    const deviceId = Number($('relayDevice').value);
+    const deviceId = Number($(reconnect ? 'trustedPi' : 'relayDevice').value);
     if (!deviceId) throw Error('Select the Pi room and device.');
+    const remember = !reconnect && $('rememberPi').checked;
     $('token').value = '';
-    const pair = await request(relayBase + '/pair', {
-     method:'POST', headers:relayHeaders, body:JSON.stringify({deviceId,token})
+    $('rememberPi').checked = false;
+    const path = reconnect ? '/trusted-devices/' + deviceId + '/reconnect' : '/pair';
+    const pair = await request(relayBase + path, {
+     method:'POST', headers:relayHeaders,
+     body:reconnect ? undefined : JSON.stringify({deviceId,token,remember})
     });
+    if (remember) loadTrustedDevices(String(deviceId)).catch(() => {});
     relaySession = pair.session;
     pairedDevice = deviceId;
     heartbeat = setInterval(async () => {
@@ -240,7 +260,7 @@
  function edit(){const s=selectSession();if(!s||current)return feedback('Select a completed recording first.',true);$('editLabel').value=s.label;$('splitAt').value='';$('splitAt').max=Math.floor(s.duration)-1;$('editDialog').showModal();}
  async function versions(){const values=await api('configs');$('versions').replaceChildren(node('option','Select an approved version'));$('versions').firstChild.value='';for(const v of values){const opt=node('option',`${v.configurationVersion} · ${v.yellowThreshold} / ${v.redThreshold}`);opt.value=v.configurationVersion;$('versions').append(opt);}updateControls();}
  function guarded(fn){return async()=>{try{await fn();}catch(e){feedback(e.message,true);}};}
- $('start').onclick=()=>start();$('stop').onclick=guarded(stop);$('connectPi').onclick=connect;$('duration').onchange=updateControls;$('versions').onchange=updateControls;
+ $('start').onclick=()=>start();$('stop').onclick=guarded(stop);$('connectPi').onclick=()=>connect();$('duration').onchange=updateControls;$('versions').onchange=updateControls;
  $('resetAll').onclick=guarded(async()=>{if(confirm('Clear all temporary recordings and recommendations?'))await reset();});
  async function resetCategory(){if(current)return;const selected=$('testType').value;for(const s of [...sessions].filter(s=>s.label===selected))await editAction({id:s.id,action:'delete'});feedback('Cleared '+names[selected]+' recordings.');}
  $('resetTest').onclick=guarded(resetCategory);$('retry').onclick=guarded(async()=>{if(sessions.some(s=>s.label===$('testType').value)&&!confirm('Replace recordings for this test condition?'))return;await resetCategory();await start();});$('another').onclick=()=>{const next=A.labels.find(l=>!sessions.some(s=>s.label===l&&s.status==='complete'&&!s.excluded));if(next)$('testType').value=next;$('testType').focus();document.querySelector('.controls').scrollIntoView({behavior:'smooth'});};$('edit').onclick=edit;$('exclude').onclick=guarded(async()=>{const s=selectSession();if(!s)throw Error('Choose a recording');await editAction({id:s.id,action:'exclude'});});$('cancelEdit').onclick=()=>$('editDialog').close();$('editForm').onsubmit=async e=>{e.preventDefault();try{await editAction({id:selectSession().id,label:$('editLabel').value,split:$('splitAt').value===''?null:Number($('splitAt').value)});$('editDialog').close();}catch(error){feedback(error.message,true);}};
@@ -288,9 +308,29 @@
  $('restoreVersion').onclick=guarded(async()=>{if(!$('versions').value)throw Error('Select a Pi configuration version');if(!confirm('Restore this previous approved configuration as a new saved version? Production settings remain unchanged.'))return;invalidate();approved=await api('restore',{version:$('versions').value});$('yellow').value=$('yellowRange').value=approved.yellowThreshold;$('red').value=$('redRange').value=approved.redThreshold;$('approvalState').textContent='Restored as new approved version '+approved.configurationVersion;await versions();renderAccuracy();updateControls();});
  if (azure) {
   $('apply').hidden = false;
-  $('piPicker').hidden = $('refreshDevices').hidden = false;
+  for (const id of ['piPicker','refreshDevices','rememberPiOption','trustedPiPicker','reconnectPi','forgetPi'])
+   $(id).hidden = false;
   $('piConnectHelp').textContent = 'Start calibration on the Pi, then select the matching room and device.';
-  $('refreshDevices').onclick = guarded(async () => { await loadDevices(); await loadHistory(); });
+  $('refreshDevices').onclick = guarded(() => Promise.all([loadDevices(), loadTrustedDevices(), loadHistory()]));
+  $('trustedPi').onchange = updateControls;
+  $('reconnectPi').onclick = () => connect(true);
+  $('forgetPi').onclick = guarded(async () => {
+   const select = $('trustedPi');
+   const deviceId = Number(select.value);
+   if (operation || current || !deviceId ||
+       !confirm('Forget ' + select.selectedOptions[0].textContent + ' for your Admin account? You will need a new pairing token.')) return;
+   operation = true;
+   updateControls();
+   try {
+    await request(relayBase + '/trusted-devices/' + deviceId, {method:'DELETE',headers:relayHeaders});
+    if (pairedDevice === deviceId) $('disconnectPi').onclick();
+    await loadTrustedDevices();
+    feedback('Device forgotten. Pair manually to trust it again.');
+   } finally {
+    operation = false;
+    updateControls();
+   }
+  });
   $('disconnectPi').onclick = () => {
    endRelay();
    clearInterval(poll);
@@ -317,6 +357,7 @@
   };
   guarded(loadDevices)();
   guarded(loadHistory)();
+  guarded(loadTrustedDevices)();
  }
  window.addEventListener('resize',draw);window.addEventListener('pagehide',()=>{endRelay();finishLaptop();clearInterval(poll);if(piToken){fetch('/api/stop',{method:'POST',headers:{Authorization:'Bearer '+piToken,'Content-Type':'application/json'},body:JSON.stringify({mode:'pi'}),keepalive:true}).catch(()=>{});}sessions=[];live=[];current=suggested=approved=null;piToken='';$('token').value='';});window.addEventListener('pageshow',event=>{if(event.persisted){clearMemory();connected=laptopMode();updateControls();}});
  render();

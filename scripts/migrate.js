@@ -128,6 +128,7 @@ async function migrate(db) {
   await require('./migrate-onboarding').migrateOnboarding(db);
   await require('./migrate-calibration').migrateCalibration(db);
   await require('./migrate-calibration-history').migrateCalibrationHistory(db);
+  await require('./migrate-calibration-trust').migrateCalibrationTrust(db);
 }
 function pool() {
   return mysql.createPool({ host: process.env.DB_HOST, user: process.env.DB_USER,
