@@ -2094,6 +2094,26 @@
 
         </div>
 
+        <div class="setting-row" id="row-red-countdown">
+          <label class="setting-label" for="red-countdown-minutes">Red Countdown Duration</label>
+          <div class="policy-unit-input">
+            <select class="input-box" id="red-countdown-minutes" aria-describedby="red-countdown-hint red-countdown-status" disabled>
+              <option value="2" selected>2 minutes</option>
+              <option value="3">3 minutes</option>
+              <option value="4">4 minutes</option>
+              <option value="5">5 minutes</option>
+              <option value="6">6 minutes</option>
+              <option value="7">7 minutes</option>
+              <option value="8">8 minutes</option>
+              <option value="9">9 minutes</option>
+              <option value="10">10 minutes</option>
+            </select>
+          </div>
+          <p class="setting-hint" id="red-countdown-hint">Applies to the next countdown in every room. Default: 2 minutes.</p>
+          <button class="btn btn-primary" type="button" id="save-red-countdown" disabled>Save Countdown Duration</button>
+          <p class="setting-hint" id="red-countdown-status" role="status"></p>
+        </div>
+
       </section>
 
 
@@ -2613,6 +2633,44 @@
 
     // ----------------------------------------------------
 
+    function initializeRedCountdown(savedSeconds) {
+      const input = document.getElementById('red-countdown-minutes');
+      const save = document.getElementById('save-red-countdown');
+      const status = document.getElementById('red-countdown-status');
+      let saved = savedSeconds / 60;
+      input.value = String(saved);
+      input.disabled = false;
+      const update = message => {
+        const dirty = Number(input.value) !== saved;
+        status.textContent = message ?? (dirty ? `Unsaved changes. Saved: ${saved} minutes.` : `Saved: ${saved} minutes.`);
+        save.disabled = !dirty;
+      };
+      input.onchange = () => update();
+      save.onclick = async () => {
+        const minutes = Number(input.value);
+        if (!Number.isInteger(minutes) || minutes < 2 || minutes > 10 || minutes === saved) return;
+        save.disabled = input.disabled = true;
+        status.textContent = 'Saving countdown duration…';
+        try {
+          const response = await fetch('/api/settings/red-countdown', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ redCountdownSeconds: minutes * 60 })
+          });
+          const result = await response.json();
+          if (!response.ok || result.redCountdownSeconds !== minutes * 60)
+            throw Error(!response.ok && result.message || 'The server did not confirm the saved duration.');
+          saved = result.redCountdownSeconds / 60;
+          update(`Countdown duration saved at ${saved} minutes for all rooms.`);
+        } catch (error) {
+          update(`Save failed: ${error.message} Unsaved changes. Saved: ${saved} minutes.`);
+        } finally {
+          input.disabled = false;
+        }
+      };
+      update();
+    }
+
     async function saveSettings() {
       if(document.getElementById('saveBtn').disabled)return;
       clearAllErrors();
@@ -2630,6 +2688,7 @@
       securityPolicy.sessionsExpire=document.getElementById('sessions-expire').checked;
       let previous={};try{previous=JSON.parse(localStorage.getItem(STORAGE_KEY))||{};}catch{}
       const updated={...previous,theme:currentTheme,yellowThreshold:yellow,redThreshold:red,securityPolicy,lastSaved:new Date().toISOString()};
+      delete updated.redCountdownSeconds;
       const button=document.getElementById('saveBtn');button.disabled=true;
       try{
         const response=await fetch('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(updated)});
@@ -2647,7 +2706,7 @@
 
     async function resetSettings() {
 
-      if (!confirm("Are you sure you want to reset all settings to system defaults?")) {
+      if (!confirm("Are you sure you want to reset the display theme, thresholds, and security policies to their defaults?")) {
 
         return;
 
@@ -2677,7 +2736,7 @@
       window.quietspaceSecurityPolicy={maxLoginAttempts:5,lockoutMinutes:15,autoLogoutMinutes:30,lockoutTime:true,automaticLogout:true,sessionsExpire:false};
       loadSettings();
 
-      showAlert("All settings have been reset to system defaults.", "info");
+      showAlert("Display theme, thresholds, and security policies reset to defaults.", "info");
 
     }
 

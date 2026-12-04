@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -61,9 +62,12 @@ def run(origin, credential_file, calibration, execute):
             while True:
                 token = secrets.token_urlsafe(32)
                 try:
-                    connection = client.post('connect', {'pairingDigest': hashlib.sha256(token.encode()).hexdigest()})
+                    connection = client.post('connect', {'pairingDigest': hashlib.sha256(token.encode()).hexdigest(), 'historyVersion': 1})
                     print(f"{connection['room']} / {connection['device']}\n"
                           f"Calibration pairing token (valid for two minutes): {token}", file=terminal, flush=True)
+                    calibration.load_history()
+                    calibration.identity = {'deviceId':connection.get('deviceId'), 'deviceName':connection['device'],
+                                            'roomId':connection.get('roomId'), 'roomName':connection['room']}
                     serve(client, connection['link'], calibration, execute)
                 except urllib.error.HTTPError as error:
                     code = error.code
@@ -74,12 +78,12 @@ def run(origin, credential_file, calibration, execute):
                 except (OSError, ValueError):
                     print('Calibration relay connection interrupted. Retrying.', file=sys.stderr)
                 finally:
-                    execute(calibration, 'reset', {})
+                    execute(calibration, 'disconnect', {})
                 time.sleep(2)
         except KeyboardInterrupt:
             pass
         finally:
-            execute(calibration, 'reset', {})
+            execute(calibration, 'disconnect', {})
 
 
 def serve(client, link, calibration, execute):
@@ -87,10 +91,12 @@ def serve(client, link, calibration, execute):
     while True:
         reply = client.post('poll', {'link': link})
         if reply['session'] != session:
-            _, status = execute(calibration, 'reset', {})
+            _, status = execute(calibration, 'disconnect', {})
             if status != 200:
                 raise OSError('Previous calibration capture did not stop')
             session = reply['session']
+            if session:
+                calibration.session_id = uuid.uuid4().hex
         command = reply.get('command')
         if not session or not command:
             continue

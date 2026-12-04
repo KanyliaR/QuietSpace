@@ -19,8 +19,8 @@ function defaultQueryHandler(sql, params) {
   if (typeof sql !== 'string') return [];
   if (sql.includes('SELECT monitoring_enabled FROM rooms')) return [{ monitoring_enabled: 1 }];
   if (sql.includes('SELECT * FROM room_activity_state')) return [{ room_id: 1, status_color: 'red', episode_key: 'ep-1', observed: 1 }];
-  if (sql.includes('SELECT id,escalation_count,tracking_started_at FROM incidents')) {
-    return [{ id: 55, escalation_count: 1, tracking_started_at: true }];
+  if (sql.includes('SELECT id,escalation_count,tracking_started_at')) {
+    return [{ id: 55, escalation_count: 1, tracking_started_at: true, timer_duration_seconds: 120 }];
   }
   if (sql.includes('INSERT INTO incidents')) return { insertId: 56, affectedRows: 1 };
   if (sql.includes('UPDATE incidents')) return { affectedRows: 1 };

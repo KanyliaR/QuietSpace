@@ -19,7 +19,7 @@ class AzureRelayTest(unittest.TestCase):
         self.assertEqual(client.base, 'https://example.test/api/calibration/agent/')
         self.assertIsNone(relay.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://other.test'))
 
-    def test_new_pair_is_reset_before_recording_and_disconnect_resets_again(self):
+    def test_new_pair_stops_capture_without_clearing_history(self):
         client = Mock()
         client.post.side_effect = [
             {'session': 'session-1', 'command': {'id': 'request-1',
@@ -32,7 +32,7 @@ class AzureRelayTest(unittest.TestCase):
         execute = Mock(side_effect=[({}, 200), ({'microphone': 'USB'}, 200), ({}, 200)])
         with self.assertRaises(ConnectionError):
             relay.serve(client, 'link', calibration, execute)
-        self.assertEqual([call.args[1] for call in execute.call_args_list], ['reset', 'start', 'reset'])
+        self.assertEqual([call.args[1] for call in execute.call_args_list], ['disconnect', 'start', 'disconnect'])
         self.assertEqual(client.post.call_args_list[1].args, ('result', {
             'link': 'link', 'session': 'session-1', 'id': 'request-1',
             'status': 200, 'data': {'microphone': 'USB'}
@@ -44,4 +44,4 @@ class AzureRelayTest(unittest.TestCase):
         execute = Mock(return_value=({'error': 'Microphone is still stopping'}, 400))
         with self.assertRaises(OSError):
             relay.serve(client, 'link', Mock(), execute)
-        self.assertEqual([call.args[1] for call in execute.call_args_list], ['reset'])
+        self.assertEqual([call.args[1] for call in execute.call_args_list], ['disconnect'])

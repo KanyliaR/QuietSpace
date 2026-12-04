@@ -26,6 +26,25 @@ class ServiceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             c=pi.Calibration(folder);c.sessions=sessions();c.edit({'id':'quiet','label':'moderate','split':15});self.assertEqual(len(c.sessions),4);self.assertEqual(len(c.sessions[0]['points']),15);self.assertEqual(len(c.sessions[-1]['points']),15)
             with self.assertRaises(ValueError):c.edit({'id':'quiet','label':'quiet','split':100})
+    def test_history_persists_and_deletes_only_selected_recording(self):
+        with tempfile.TemporaryDirectory() as folder:
+            c = pi.Calibration(folder)
+            initial = sessions()
+            for record in initial:
+                record.update(roomId=1, roomName='Room 232', deviceId=4, deviceName='Pi', sessionId='fixture')
+            c.store_history(initial)
+            approved = c.save({'yellow':14,'red':30,'revision':0})
+            self.assertEqual(pi.execute(c, 'disconnect')[1], 200)
+            reopened = pi.Calibration(folder)
+            self.assertEqual([r['id'] for r in reopened.sessions], ['quiet','moderate','loud'])
+            self.assertEqual(reopened.sessions[0]['statistics']['mean'], 8)
+            self.assertEqual(reopened.sessions[0]['roomName'], 'Room 232')
+            reopened.edit({'id':'moderate','action':'delete'})
+            reopened = pi.Calibration(folder)
+            self.assertEqual([r['id'] for r in reopened.sessions], ['quiet','loud'])
+            self.assertEqual(reopened.versions()[0]['configurationVersion'], approved['configurationVersion'])
+            self.assertEqual(reopened.history_path.stat().st_mode & 0o777, 0o600)
+
     def test_authenticated_same_origin_service_rejects_laptop_writes(self):
         with tempfile.TemporaryDirectory() as folder:
             server=pi.Server(('127.0.0.1',0),pi.Handler);server.token='unit-test-token-only';host='127.0.0.1:'+str(server.server_port);server.allowed_hosts={host};server.calibration=pi.Calibration(folder)

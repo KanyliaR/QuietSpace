@@ -5,7 +5,12 @@ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve();};
 function display(){
  let clock=100000,next=0;const timers=new Map(),elements=new Map(),handlers={},tracks=[],contexts=[],calls=[];
  const state={enabled:true,online:true,authorized:true,blocked:false,holdPermission:false,holdReadings:false,color:'green',readingsPending:0,maxReadingsPending:0};
- const element=id=>{if(!elements.has(id))elements.set(id,{style:{},dataset:{},classList:{add(){},remove(){},toggle(){}},textContent:'',addEventListener(){},hidden:false});return elements.get(id);};
+ const classList=()=>{const classes=new Set();return {
+  add(...names){names.forEach(name=>classes.add(name));},remove(...names){names.forEach(name=>classes.delete(name));},
+  toggle(name,enabled){if(enabled??!classes.has(name))classes.add(name);else classes.delete(name);},
+  contains(name){return classes.has(name);}
+ };};
+ const element=id=>{if(!elements.has(id))elements.set(id,{style:{},dataset:{},classList:classList(),textContent:'',addEventListener(){},hidden:false});return elements.get(id);};
  const timer=(fn,delay,interval=0)=>{const id=++next;timers.set(id,{fn,at:clock+delay,interval});return id;};
  class FakeDate extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}}
  const context={console,URL,URLSearchParams,Headers,AbortController,AbortSignal,Uint8Array,Date:FakeDate,crypto:globalThis.crypto,
@@ -14,7 +19,7 @@ function display(){
   QuietSpaceDeviceControl:class extends Control{constructor(options){super({...options,now:()=>clock});}},
   QuietSpaceMonitoringEvents:require('../webpages/monitoring-events'),
   location:{href:'https://test.invalid/webpages/index.html?room_id=1',origin:'https://test.invalid',search:'?room_id=1'},
-  sessionStorage:{removeItem(){}},document:{visibilityState:'visible',addEventListener(type,fn){handlers[type]=fn;},body:{style:{},dataset:{},classList:{add(){},remove(){},toggle(){}}},getElementById:element,querySelector:element},
+  sessionStorage:{removeItem(){}},document:{visibilityState:'visible',addEventListener(type,fn){handlers[type]=fn;},body:{style:{},dataset:{},classList:classList()},getElementById:element,querySelector:element},
   setTimeout:(fn,ms)=>timer(fn,ms),clearTimeout:id=>timers.delete(id),setInterval:(fn,ms)=>timer(fn,ms,ms),clearInterval:id=>timers.delete(id),
   addEventListener(type,fn){handlers[type]=fn;},
   navigator:{mediaDevices:{getUserMedia:()=>{
@@ -23,12 +28,12 @@ function display(){
    const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
    return state.holdPermission?new Promise(resolve=>{state.releasePermission=()=>resolve(stream);}):Promise.resolve(stream);
   }}},
-  AudioContext:class{constructor(){this.state='running';contexts.push(this);}resume(){return Promise.resolve();}createAnalyser(){return {getByteTimeDomainData(bytes){bytes.fill(128);}};}createMediaStreamSource(){return {connect(){},disconnect(){}};}close(){this.state='closed';return Promise.resolve();}},
+  AudioContext:class{constructor(){this.state='running';contexts.push(this);}resume(){return Promise.resolve();}createAnalyser(){return {getByteTimeDomainData(bytes){bytes.fill(state.sample ?? 128);}};}createMediaStreamSource(){return {connect(){},disconnect(){}};}close(){this.state='closed';return Promise.resolve();}},
   fetch:async(url,options={})=>{
    calls.push({path:String(url).split('?')[0],body:options.body?JSON.parse(options.body):null});
    if(!state.online)throw Error('offline');
    const body=options.body?JSON.parse(options.body):{};
-   if(String(url).includes('/api/device/config'))return {status:state.authorized?200:401,ok:state.authorized,json:async()=>state.authorized?{room_id:1,room_name:'Room 232',monitoring_enabled:state.enabled,current_state:state.color,incident:state.color==='red'?{id:7,timer_started_at:new Date(80000).toISOString(),notification_recorded:true}:null,server_time:new Date(clock).toISOString(),yellowThreshold:10,redThreshold:17}:{}};
+   if(String(url).includes('/api/device/config'))return {status:state.authorized?200:401,ok:state.authorized,json:async()=>state.authorized?{room_id:1,room_name:'Room 232',monitoring_enabled:state.enabled,current_state:state.color,incident:state.color==='red'?{id:7,timer_started_at:new Date(80000).toISOString(),notification_recorded:true,timer_duration_seconds:state.incidentDuration}:null,redCountdownSeconds:state.configuredDuration,server_time:new Date(clock).toISOString(),yellowThreshold:10,redThreshold:17}:{}};
    if(String(url).endsWith('/api/readings')&&state.holdReadings){state.readingsPending++;state.maxReadingsPending=Math.max(state.maxReadingsPending,state.readingsPending);return new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>{state.readingsPending--;reject(Error('aborted'));});state.releaseReading=()=>{state.readingsPending--;resolve({status:201,ok:true,json:async()=>({})});};});}
    if(String(url).endsWith('/api/incidents/state'))state.color=body.state;
    return {status:200,ok:true,json:async()=>({incident_id:1})};
@@ -123,4 +128,54 @@ test('a running AudioContext whose audio clock stops is detected',async()=>{
  await page.advance(4500);
  assert.ok(page.health().events.some(event=>event.kind==='audio_clock_stalled'));
  assert.equal(page.health().live,false);
+});
+
+test('a config poll updates the next red countdown while the active ring and timer retain their duration',async()=>{
+ const page=display();
+ page.state.configuredDuration=120;
+ await page.flush();
+ await page.advance(1200);
+ page.state.sample=145;
+ await page.advance(3000);
+ assert.equal(page.evaluate('currentState'),'red');
+ const started=page.evaluate('countdownStart');
+ assert.equal(page.evaluate('redLockEndsAt'),started+120000);
+ assert.equal(page.evaluate('activeRedDuration'),120000);
+
+ page.state.configuredDuration=300;
+ await page.advance(2000);
+ assert.equal(page.evaluate('configuredRedDuration'),300000);
+ assert.equal(page.evaluate('redLockEndsAt'),started+120000);
+ const remainder=page.evaluate('redLockEndsAt-Date.now()');
+ assert.equal(page.element('countdownTimer').textContent,'01:'+String(Math.ceil(remainder/1000)-60).padStart(2,'0'));
+ const expectedOffset=page.evaluate('circumference')*(1-remainder/120000);
+ assert.ok(Math.abs(page.element('countdownProgress').style.strokeDashoffset-expectedOffset)<0.000001);
+
+ await page.advance(remainder+50);
+ assert.equal(page.evaluate('activeRedDuration'),300000);
+ assert.equal(page.calls.filter(call=>call.path==='/api/incidents/escalate').length,1);
+ assert.equal(page.element('countdownCard').classList.contains('hidden'),false);
+ assert.equal(page.element('countdownTimer').textContent,'05:00');
+ page.state.sample=128;
+ await page.advance(300000);
+ assert.equal(page.evaluate('currentState'),'green');
+ assert.equal(page.element('countdownCard').classList.contains('hidden'),true);
+ assert.equal(page.context.document.body.classList.contains('red-countdown'),false);
+ assert.equal(page.element('countdownProgress').style.strokeDashoffset,0);
+ assert.equal(page.calls.filter(call=>call.path==='/api/incidents/escalate').length,1);
+});
+
+test('a recovered red countdown uses the persisted duration rather than the current configuration',async()=>{
+ const page=display();
+ Object.assign(page.state,{color:'red',configuredDuration:10,incidentDuration:45,sample:145});
+ await page.flush();
+ await page.advance(1200);
+ assert.equal(page.evaluate('redLockEndsAt'),125000);
+ assert.equal(page.evaluate('configuredRedDuration'),10000);
+ assert.equal(page.evaluate('activeRedDuration'),45000);
+ assert.equal(page.element('countdownTimer').textContent,'00:24');
+ assert.equal(page.calls.filter(call=>call.path==='/api/incidents/start').length,0);
+ page.state.enabled=false;
+ await page.advance(2000);
+ assert.equal(page.element('countdownCard').classList.contains('hidden'),true);
 });

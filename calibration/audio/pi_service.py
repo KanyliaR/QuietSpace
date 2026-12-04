@@ -1,5 +1,5 @@
 """Standalone localhost calibration service. No QuietSpace imports or production calls."""
-import argparse, datetime, hmac, http.server, json, math, os, pathlib, secrets, threading, time, uuid
+import argparse, copy, datetime, hmac, http.server, json, math, os, pathlib, secrets, threading, time, uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LABELS = ('quiet', 'moderate', 'loud')
 def integer(value): return isinstance(value, int) and not isinstance(value, bool)
@@ -40,6 +40,42 @@ class Processor:
 class Calibration:
     def __init__(self, directory):
         self.directory=pathlib.Path(directory); self.lock=threading.RLock(); self.sessions=[]; self.current=None; self.stop_event=threading.Event(); self.revision=0; self.device=''; self.lease=0; self.thread=None
+        self.identity = {}
+        self.session_id = uuid.uuid4().hex
+        self.interrupted = False
+        self.storage_error = None
+        self.history_path = self.directory / 'recording-history.json'
+        self.load_history()
+
+    def load_history(self):
+        if self.history_path.exists():
+            self.sessions = json.loads(self.history_path.read_text())
+            if not isinstance(self.sessions, list):
+                raise ValueError('Invalid calibration recording history')
+
+    def store_history(self, sessions):
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for session in sessions:
+            values = [p['smoothed'] for p in session['points'] if p['ready']]
+            mean = sum(values) / len(values) if values else None
+            session['statistics'] = ({
+                'count': len(values), 'mean': mean, 'min': min(values), 'max': max(values),
+                'median': percentile(values, .5), 'p05': percentile(values, .05), 'p95': percentile(values, .95),
+                'sd': math.sqrt(sum((value - mean)**2 for value in values) / len(values))
+            } if values else {'count': 0})
+        temp = self.directory / ('history-' + uuid.uuid4().hex + '.tmp')
+        try:
+            with temp.open('x') as file:
+                os.chmod(temp, 0o600)
+                json.dump(sessions, file, separators=(',', ':'), allow_nan=False)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temp, self.history_path)
+        finally:
+            if temp.exists():
+                temp.unlink()
+        self.sessions = sessions
+        self.storage_error = None
     def invalidate(self): self.revision+=1
     def start(self, body):
         models=[pathlib.Path('/proc/device-tree/model'),pathlib.Path('/sys/firmware/devicetree/base/model')]
@@ -47,13 +83,14 @@ class Calibration:
         if body.get('label') not in LABELS or body.get('duration') not in (30,45,60): raise ValueError('Choose a labeled 30, 45 or 60 second test')
         if body.get('device') is not None and not integer(body['device']): raise ValueError('Invalid microphone selection')
         if self.current: raise ValueError('A capture is already running')
+        if len(self.sessions) >= 30: raise ValueError('Delete a recording before adding more than 30.')
         import sounddevice as sd
         import numpy as np
         info=sd.query_devices(body.get('device'), 'input'); self.device=info['name']; rate=int(info['default_samplerate'])
         # Quantize to the browser byte scale before applying the identical x500 formula.
         stream=sd.InputStream(device=body.get('device'),channels=1,samplerate=rate,blocksize=2048,dtype='float32')
-        stream.start(); self.stop_event.clear(); self.lease=time.monotonic()
-        session={'id':uuid.uuid4().hex,'label':body['label'],'location':str(body.get('location',''))[:100], 'duration':0,'target':body['duration'],'points':[],'excluded':body.get('testing') is True,'status':'recording','microphone':self.device,'source':'pi','startedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        stream.start(); self.stop_event.clear(); self.interrupted=False; self.lease=time.monotonic()
+        session={'id':uuid.uuid4().hex,'label':body['label'],'location':str(body.get('location',''))[:100], 'duration':0,'target':body['duration'],'points':[],'excluded':body.get('testing') is True,'status':'recording','microphone':self.device,'source':'pi','startedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'sessionId':self.session_id,**self.identity}
         self.current=session; self.invalidate()
         def capture():
             processor=Processor(); started=time.monotonic(); last_sample=None
@@ -68,12 +105,26 @@ class Calibration:
                     with self.lock:
                         session['duration']=elapsed/1000
                         if point: session['points'].append(point)
-                with self.lock: session['status']='complete'
+                with self.lock: session['status']='interrupted' if self.interrupted else 'complete'
             except Exception as error:
                 with self.lock: session['status']='interrupted';session['error']=str(error)
             finally:
-                stream.stop();stream.close()
-                with self.lock: self.sessions.append(session);self.current=None;self.invalidate()
+                try:
+                    stream.stop()
+                except Exception:
+                    session['status'] = 'interrupted'
+                finally:
+                    try:
+                        stream.close()
+                    except Exception:
+                        session['status'] = 'interrupted'
+                with self.lock:
+                    try:
+                        self.store_history([*self.sessions, session])
+                    except OSError:
+                        self.storage_error = 'Recording history could not be saved on this Pi.'
+                    self.current=None
+                    self.invalidate()
         self.thread=threading.Thread(target=capture,daemon=True); self.thread.start()
         return {'microphone':self.device,'id':session['id']}
     def stop(self):
@@ -83,24 +134,28 @@ class Calibration:
         if thread and thread.is_alive(): raise ValueError('Microphone is still stopping; try again')
     def edit(self, body):
         if self.current: raise ValueError('Stop capture before editing')
-        session=next((s for s in self.sessions if s['id']==body.get('id')),None)
+        sessions = copy.deepcopy(self.sessions)
+        session=next((s for s in sessions if s['id']==body.get('id')),None)
         if not session: raise ValueError('Session not found')
-        if body.get('action')=='delete': self.sessions.remove(session)
+        if body.get('action')=='delete': sessions.remove(session)
         elif body.get('action')=='exclude': session['excluded']=not session['excluded']
         else:
             if body.get('label') not in LABELS: raise ValueError('Invalid label')
             split=body.get('split')
             if split is not None and (not isinstance(split,(int,float)) or isinstance(split,bool) or not math.isfinite(split) or not 0<split<session['duration']): raise ValueError('Split must be inside the recording')
             if split is not None:
+                if len(sessions) >= 30: raise ValueError('Delete a recording before splitting another.')
                 left=[p for p in session['points'] if p['time']/1000<split]; right=[dict(p,time=p['time']-split*1000) for p in session['points'] if p['time']/1000>=split]
                 if not left or not right: raise ValueError('Both split segments need observations')
-                tail=dict(session,id=uuid.uuid4().hex,label=body['label'],points=right,duration=session['duration']-split);session['points']=left;session['duration']=split;self.sessions.append(tail)
+                tail=dict(session,id=uuid.uuid4().hex,label=body['label'],points=right,duration=session['duration']-split);session['points']=left;session['duration']=split;sessions.append(tail)
             session['label']=body['label']
+        self.store_history(sessions)
         self.invalidate()
     def versions(self):
         if not self.directory.exists(): return []
         result=[]
         for file in sorted(self.directory.glob('*.json'),reverse=True):
+            if file == self.history_path: continue
             try:
                 config=valid_config(json.loads(file.read_text()));result.append(config)
             except (ValueError,KeyError,TypeError,OSError): pass
@@ -126,7 +181,9 @@ def execute(calibration, operation, body=None):
     """Execute a calibration operation for either transport."""
     c = calibration
     try:
-        if operation in ('stop', 'reset'):
+        if operation == 'disconnect':
+            c.interrupted = True
+        if operation in ('stop', 'reset', 'disconnect'):
             c.stop()
         with c.lock:
             if operation == 'status':
@@ -140,8 +197,7 @@ def execute(calibration, operation, body=None):
             if operation == 'data':
                 c.lease = time.monotonic()
                 # Snapshot under the capture lock before serializing on the transport.
-                import copy
-                return copy.deepcopy({'current': c.current, 'sessions': c.sessions, 'revision': c.revision}), 200
+                return copy.deepcopy({'current': c.current, 'sessions': c.sessions, 'revision': c.revision, 'storageError': c.storage_error}), 200
             if operation == 'configs':
                 return c.versions(), 200
             if operation.startswith('configs/'):
@@ -150,7 +206,7 @@ def execute(calibration, operation, body=None):
                 if not config:
                     raise ValueError('Approved version not found')
                 return config, 200
-            if operation == 'stop':
+            if operation in ('stop', 'disconnect'):
                 return {'stopped': True}, 200
             if operation == 'start':
                 return c.start(body), 200
@@ -158,7 +214,7 @@ def execute(calibration, operation, body=None):
                 c.edit(body)
                 return {'updated': True}, 200
             if operation == 'reset':
-                c.sessions = []
+                c.store_history([])
                 c.invalidate()
                 return {'reset': True}, 200
             if operation == 'approve':

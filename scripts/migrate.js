@@ -1,5 +1,11 @@
 require('dotenv').config({ quiet: true });
 const mysql = require('mysql2/promise');
+async function migrateRedCountdown(db) {
+  const [rows] = await db.query("SHOW COLUMNS FROM incidents WHERE Field = 'timer_duration_seconds'");
+  if (!rows.length)
+    await db.query('ALTER TABLE incidents ADD COLUMN timer_duration_seconds INT UNSIGNED NOT NULL DEFAULT 120');
+}
+
 async function migrate(db) {
   async function column(table, name, definition) {
     const [rows] = await db.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [name]);
@@ -86,6 +92,7 @@ async function migrate(db) {
     INDEX (request_id,staff_visible,id))`);
 
   await column('incidents', 'tracking_started_at', 'DATETIME(3) NULL');
+  await migrateRedCountdown(db);
   await db.query(`CREATE TABLE IF NOT EXISTS room_activity_state (
     room_id INT UNSIGNED PRIMARY KEY, status_color ENUM('green','yellow','red') NOT NULL DEFAULT 'green',
     episode_key CHAR(36) NULL, observed BOOLEAN NOT NULL DEFAULT FALSE, FOREIGN KEY (room_id) REFERENCES rooms(id))`);
@@ -127,6 +134,8 @@ async function migrate(db) {
   await require('./migrate-auth-policy').migrateAuthPolicy(db);
   await require('./migrate-onboarding').migrateOnboarding(db);
   await require('./migrate-calibration').migrateCalibration(db);
+  await require('./migrate-calibration-history').migrateCalibrationHistory(db);
+  await require('./migrate-calibration-trust').migrateCalibrationTrust(db);
 }
 function pool() {
   return mysql.createPool({ host: process.env.DB_HOST, user: process.env.DB_USER,
@@ -134,8 +143,9 @@ function pool() {
 }
 if (require.main === module) {
   const db = pool();
-  migrate(db).then(() => console.log('Additive migration complete. Existing records preserved.'))
+  const run = process.argv.includes('--red-countdown-only') ? migrateRedCountdown : migrate;
+  run(db).then(() => console.log('Additive migration complete. Existing records preserved.'))
     .catch(e => { console.error('Migration failed:', e.code || e.message); process.exitCode = 1; })
     .finally(() => db.end());
 }
-module.exports = { migrate, pool };
+module.exports = { migrate, migrateRedCountdown, pool };

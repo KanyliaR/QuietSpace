@@ -256,6 +256,19 @@
   document.addEventListener('keydown',event=>{if(infoButton&&event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();closeInfo(true);}},true);
   document.addEventListener('scroll',positionInfo,true);window.addEventListener('resize',positionInfo);
   const refreshFiltered=()=>{chartView='summary';refreshAnalytics();};
+  const csv = $('exportAnalyticsCsv');
+  if (window.quietspaceUser?.role === 'admin' && csv) {
+    csv.hidden = false;
+    csv.onclick = () => {
+      const query = new URLSearchParams({ room:$('roomFilter').value, range:$('rangeFilter').value });
+      const download = document.createElement('a');
+      download.href = '/api/analytics/export/csv?' + query.toString();
+      download.download = 'quietspace-noise-analytics.csv';
+      document.body.append(download);
+      download.click();
+      download.remove();
+    };
+  }
   $('roomFilter').addEventListener('change',refreshFiltered);$('rangeFilter').addEventListener('change',refreshFiltered);$('refreshAnalytics').onclick=refreshAnalytics;
   $('trendView').onchange=()=>{
     chartView=$('trendView').value;hoverTime=null;$('trendTooltip').hidden=true;
